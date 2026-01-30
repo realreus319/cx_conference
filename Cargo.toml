@@ -18,3 +18,4 @@ scrap = "*"
 fast_image_resize = { version = "*", features = ["rayon"] }
 jpeg-encoder = "*"
 base64 = "*"
+image = "*"
