@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-tokio = { version = "*", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "*", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 tokio-tungstenite = "*"
 futures-util = "*"
 serde = { version = "*", features = ["derive"] }
@@ -17,3 +17,4 @@ windows = { version = "*", features = ["Win32_Foundation", "Win32_Security", "Wi
 scrap = "*"
 fast_image_resize = { version = "*", features = ["rayon"] }
 jpeg-encoder = "*"
+base64 = "*"
