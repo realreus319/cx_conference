@@ -3,11 +3,11 @@
 #[cfg(target_os = "windows")]
 mod app {
     use futures_util::{SinkExt, StreamExt};
-    use screenshots::{image::DynamicImage, image::ImageOutputFormat, Screen};
+    use screenshots::Screen;
     use serde::Deserialize;
     use std::error::Error;
-    use std::io::Cursor;
-    use std::time::Instant;
+    use std::thread::sleep;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::Message;
     use tray_icon::{
@@ -26,6 +26,11 @@ mod app {
     use winit::event::WindowEvent;
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
     use winit::window::WindowId;
+
+    use fast_image_resize as fir;
+    use fast_image_resize::images::Image;
+    use jpeg_encoder::{ColorType, Encoder};
+    use scrap::{Capturer, Display};
 
     #[derive(Deserialize)]
     struct WsRequest {
@@ -114,14 +119,18 @@ mod app {
             if req.kind == "compare" {
                 println!("ws compare request");
                 let start = Instant::now();
-                let bytes = tokio::task::spawn_blocking(capture_secondary_or_primary_jpeg)
+                let (bytes, timings, _) = tokio::task::spawn_blocking(capture_jpeg_scaled)
                     .await??;
                 let byte_len = bytes.len();
                 write.send(Message::Binary(bytes.into())).await?;
-                let elapsed_ms = start.elapsed().as_millis();
+                let total_ms = start.elapsed().as_millis();
                 println!(
-                    "ws compare response sent: {} bytes, {} ms",
-                    byte_len, elapsed_ms
+                    "capture: {} ms, resize: {} ms, encode: {} ms, total: {} ms, bytes: {}",
+                    timings.capture_ms,
+                    timings.resize_ms,
+                    timings.encode_ms,
+                    total_ms,
+                    byte_len
                 );
             }
         }
@@ -129,19 +138,206 @@ mod app {
         Ok(())
     }
 
-    fn capture_secondary_or_primary_jpeg() -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
-        let screens = Screen::all()?;
-        let target = screens
-            .iter()
-            .find(|s| !s.display_info.is_primary)
-            .or_else(|| screens.first())
-            .ok_or("no screens detected")?;
+    struct CaptureTimings {
+        capture_ms: u128,
+        resize_ms: u128,
+        encode_ms: u128,
+    }
 
+    struct ScreenInfo {
+        id: u32,
+        width: u32,
+        height: u32,
+        x: i32,
+        y: i32,
+    }
+
+    fn capture_jpeg_scaled(
+    ) -> Result<(Vec<u8>, CaptureTimings, ScreenInfo), Box<dyn Error + Send + Sync>> {
+        match capture_dxgi() {
+            Ok(result) => Ok(result),
+            Err(err) => {
+                println!("dxgi capture failed, fallback to gdi: {err}");
+                capture_gdi()
+            }
+        }
+    }
+
+    fn capture_dxgi(
+    ) -> Result<(Vec<u8>, CaptureTimings, ScreenInfo), Box<dyn Error + Send + Sync>> {
+        let mut displays = Display::all()?;
+        if displays.is_empty() {
+            return Err("no displays found".into());
+        }
+        let (display, index) = if displays.len() > 1 {
+            (displays.remove(1), 1)
+        } else {
+            (displays.remove(0), 0)
+        };
+
+        let width = display.width() as u32;
+        let height = display.height() as u32;
+        let info = ScreenInfo {
+            id: index,
+            width,
+            height,
+            x: 0,
+            y: 0,
+        };
+        println!(
+            "selected screen (dxgi) id={} size={}x{} origin=({}, {})",
+            info.id, info.width, info.height, info.x, info.y
+        );
+
+        let mut capturer = Capturer::new(display)?;
+        let t0 = Instant::now();
+        let frame = loop {
+            match capturer.frame() {
+                Ok(frame) => break frame,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(err) => return Err(Box::new(err)),
+            }
+        };
+        let capture_ms = t0.elapsed().as_millis();
+
+        let stride = frame.len() / height as usize;
+        let mut rgb = vec![0u8; (width * height * 3) as usize];
+        for y in 0..height as usize {
+            let row = &frame[y * stride..y * stride + (width as usize * 4)];
+            let mut dst = &mut rgb[y * width as usize * 3..(y + 1) * width as usize * 3];
+            for x in 0..width as usize {
+                let i = x * 4;
+                let b = row[i];
+                let g = row[i + 1];
+                let r = row[i + 2];
+                dst[0] = r;
+                dst[1] = g;
+                dst[2] = b;
+                dst = &mut dst[3..];
+            }
+        }
+
+        let (rgb, out_w, out_h, resize_ms) = resize_rgb(rgb, width, height)?;
+        let (bytes, encode_ms) = encode_jpeg(rgb, out_w, out_h, 90)?;
+
+        let file_path = save_capture(&bytes, &info)?;
+        println!("saved capture: {}", file_path.display());
+
+        Ok((
+            bytes,
+            CaptureTimings {
+                capture_ms,
+                resize_ms,
+                encode_ms,
+            },
+            info,
+        ))
+    }
+
+    fn capture_gdi(
+    ) -> Result<(Vec<u8>, CaptureTimings, ScreenInfo), Box<dyn Error + Send + Sync>> {
+        let screens = Screen::all()?;
+        if screens.is_empty() {
+            return Err("no screens detected".into());
+        }
+        let target = if screens.len() > 1 { &screens[1] } else { &screens[0] };
+
+        let info = ScreenInfo {
+            id: target.display_info.id,
+            width: target.display_info.width,
+            height: target.display_info.height,
+            x: target.display_info.x,
+            y: target.display_info.y,
+        };
+        println!(
+            "selected screen (gdi) id={} size={}x{} origin=({}, {})",
+            info.id, info.width, info.height, info.x, info.y
+        );
+
+        let t0 = Instant::now();
         let image = target.capture()?;
-        let dynamic = DynamicImage::ImageRgba8(image);
+        let capture_ms = t0.elapsed().as_millis();
+
+        let mut rgb = vec![0u8; (info.width * info.height * 3) as usize];
+        for (i, px) in image.pixels().enumerate() {
+            let base = i * 3;
+            rgb[base] = px[0];
+            rgb[base + 1] = px[1];
+            rgb[base + 2] = px[2];
+        }
+
+        let (rgb, out_w, out_h, resize_ms) = resize_rgb(rgb, info.width, info.height)?;
+        let (bytes, encode_ms) = encode_jpeg(rgb, out_w, out_h, 90)?;
+
+        let file_path = save_capture(&bytes, &info)?;
+        println!("saved capture: {}", file_path.display());
+
+        Ok((
+            bytes,
+            CaptureTimings {
+                capture_ms,
+                resize_ms,
+                encode_ms,
+            },
+            info,
+        ))
+    }
+
+    fn resize_rgb(
+        rgb: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> Result<(Vec<u8>, u32, u32, u128), Box<dyn Error + Send + Sync>> {
+        let short = width.min(height);
+        if short <= 1080 {
+            return Ok((rgb, width, height, 0));
+        }
+        let scale = 1080.0 / short as f32;
+        let new_w = (width as f32 * scale).round() as u32;
+        let new_h = (height as f32 * scale).round() as u32;
+
+        let t0 = Instant::now();
+        let src = Image::from_vec_u8(width, height, rgb, fir::PixelType::U8x3)?;
+        let mut dst = Image::new(new_w, new_h, fir::PixelType::U8x3);
+        let mut resizer = fir::Resizer::new();
+        let options = fir::ResizeOptions::new()
+            .resize_alg(fir::ResizeAlg::Interpolation(fir::FilterType::Bilinear));
+        resizer.resize(&src, &mut dst, Some(&options))?;
+        let resize_ms = t0.elapsed().as_millis();
+
+        Ok((dst.buffer().to_vec(), new_w, new_h, resize_ms))
+    }
+
+    fn encode_jpeg(
+        rgb: Vec<u8>,
+        width: u32,
+        height: u32,
+        quality: u8,
+    ) -> Result<(Vec<u8>, u128), Box<dyn Error + Send + Sync>> {
+        let t0 = Instant::now();
         let mut out = Vec::new();
-        dynamic.write_to(&mut Cursor::new(&mut out), ImageOutputFormat::Jpeg(80))?;
-        Ok(out)
+        let encoder = Encoder::new(&mut out, quality);
+        encoder.encode(&rgb, width as u16, height as u16, ColorType::Rgb)?;
+        let encode_ms = t0.elapsed().as_millis();
+        Ok((out, encode_ms))
+    }
+
+    fn save_capture(
+        bytes: &[u8],
+        info: &ScreenInfo,
+    ) -> Result<std::path::PathBuf, Box<dyn Error + Send + Sync>> {
+        let dir = std::path::Path::new("captures");
+        std::fs::create_dir_all(dir)?;
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let file_path = dir.join(format!(
+            "capture_{ts}_id{}_{}x{}_{}x{}.jpg",
+            info.id, info.width, info.height, info.x, info.y
+        ));
+        std::fs::write(&file_path, bytes)?;
+        Ok(file_path)
     }
 
     fn build_icon() -> Result<Icon, Box<dyn Error + Send + Sync>> {
