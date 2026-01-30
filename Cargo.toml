@@ -1,0 +1,16 @@
+[package]
+name = "cx_conference"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "*", features = ["rt-multi-thread", "macros", "net"] }
+tokio-tungstenite = "*"
+futures-util = "*"
+serde = { version = "*", features = ["derive"] }
+serde_json = "*"
+screenshots = "*"
+tray-icon = "*"
+winit = "*"
+crossbeam-channel = "*"
+windows = { version = "*", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
