@@ -194,7 +194,7 @@ pub fn run_tray(status_rx: Receiver<bool>) -> Result<(), Box<dyn Error + Send + 
     let disconnected_icon = load_icon(DISCONNECTED_PNG)?;
 
     let tray = TrayIconBuilder::new()
-        .with_tooltip("cx_conference")
+        .with_tooltip("潮汐智能会议")
         .with_menu(Box::new(menu))
         .with_icon(disconnected_icon.clone())
         .build()?;
