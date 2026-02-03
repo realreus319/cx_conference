@@ -1,4 +1,5 @@
 use crate::image_worker::Frame;
+use crate::log;
 use scrap::{Capturer, Display};
 use screenshots::Screen;
 use std::error::Error;
@@ -10,7 +11,7 @@ pub fn capture_frame() -> Result<Frame, Box<dyn Error + Send + Sync>> {
     match capture_dxgi_reuse() {
         Ok(frame) => Ok(frame),
         Err(err) => {
-            println!("dxgi capture failed, fallback to gdi: {err}");
+            log::error(&format!("dxgi capture failed, fallback to gdi: {err}"));
             capture_gdi()
         }
     }

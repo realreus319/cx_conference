@@ -1,6 +1,7 @@
 ﻿use crate::capture::capture_frame;
 use crate::dto::ImageWorkerCompareOutput;
 use crate::image_worker::ImageWorker;
+use crate::log;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -22,7 +23,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Console::GetConsoleWindow;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, ShowWindow, MB_ICONERROR, MB_ICONWARNING, MB_OK, SW_HIDE, SW_SHOW,
+    MessageBoxW, ShowWindow, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, SW_HIDE,
 };
 use winit::application::ApplicationHandler;
 use winit::event::StartCause;
@@ -42,13 +43,13 @@ struct WsRequest {
 pub async fn run(status_tx: Sender<bool>) -> Result<(), Box<dyn Error + Send + Sync>> {
     let addr = "0.0.0.0:17777";
     let listener = TcpListener::bind(addr).await?;
-    println!("ws listening on {addr}");
+    log::info(&format!("ws listening on {addr}"));
 
     let connections = Arc::new(AtomicUsize::new(0));
 
     loop {
         let (stream, peer) = listener.accept().await?;
-        println!("client connected: {peer}");
+        log::info(&format!("client connected: {peer}"));
         let status_tx = status_tx.clone();
         let connections = Arc::clone(&connections);
         let _ = status_tx.send(true);
@@ -60,7 +61,7 @@ pub async fn run(status_tx: Sender<bool>) -> Result<(), Box<dyn Error + Send + S
                 let _ = status_tx.send(false);
             }
             if let Err(err) = result {
-                eprintln!("ws connection error: {err}");
+                log::error(&format!("ws connection error: {err}"));
             }
         });
     }
@@ -117,10 +118,10 @@ async fn handle_connection(stream: tokio::net::TcpStream) -> Result<(), Box<dyn 
                         "data": meta
                     });
                     let _ = tx.try_send(Message::Text(payload.to_string().into()));
-                    println!(
+                    log::info(&format!(
                         "capture: {} ms, resize: {} ms, encode: {} ms, compare: {} ms, total: {} ms",
                         capture_ms, resize_ms, encode_ms, compare_ms, total_ms
-                    );
+                    ));
                 }
                 processing.store(false, Ordering::Release);
             }
@@ -184,7 +185,7 @@ pub fn run_tray(status_rx: Receiver<bool>) -> Result<(), Box<dyn Error + Send + 
     let event_loop = EventLoop::builder().build()?;
 
     let menu = Menu::new();
-    let open_item = MenuItem::new("打开", true, None);
+    let open_item = MenuItem::new("调试信息", true, None);
     let exit_item = MenuItem::new("退出", true, None);
     menu.append(&open_item)?;
     menu.append(&exit_item)?;
@@ -261,12 +262,7 @@ impl ApplicationHandler for TrayApp {
 
         if let Ok(menu_event) = self.menu_rx.try_recv() {
             if menu_event.id == self.open_id {
-                unsafe {
-                    let hwnd = GetConsoleWindow();
-                    if hwnd.0 != 0 {
-                        ShowWindow(hwnd, SW_SHOW);
-                    }
-                }
+                log::open_window();
             } else if menu_event.id == self.exit_id {
                 event_loop.exit();
             }
@@ -293,6 +289,14 @@ pub fn ensure_single_instance() -> Result<Option<HANDLE>, Box<dyn Error + Send +
             return Ok(None);
         }
         Ok(Some(handle))
+    }
+}
+
+
+pub fn show_info(message: &str) {
+    let msg = HSTRING::from(message);
+    unsafe {
+        MessageBoxW(None, &msg, w!("cx_conference"), MB_OK | MB_ICONINFORMATION);
     }
 }
 

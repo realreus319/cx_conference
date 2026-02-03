@@ -7,6 +7,7 @@
  * */
 
 use crate::dto::ImageWorkerCompareOutput;
+use crate::log;
 use fast_image_resize as fir;
 use fast_image_resize::images::Image;
 use jpeg_encoder::{ColorType, Encoder};
@@ -436,7 +437,7 @@ impl ImageWorker {
             }
             out.push('\n');
         }
-        println!("{out}");
+        log::info(&out);
     }
 
     /** 打印带强度点阵 **/
@@ -469,7 +470,7 @@ impl ImageWorker {
             }
             out.push('\n');
         }
-        println!("{out}");
+        log::info(&out);
     }
 }
 

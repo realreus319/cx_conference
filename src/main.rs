@@ -1,9 +1,11 @@
 ﻿#![cfg_attr(not(target_os = "windows"), allow(dead_code, unused_imports))]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
 mod capture;
 mod dto;
 mod image_worker;
+mod log;
 
 #[cfg(target_os = "windows")]
 #[tokio::main]
@@ -13,13 +15,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         None => return Ok(()),
     };
     app::hide_console();
+    app::show_info("已启动并置于托盘区，请返回网页继续下一步");
 
     let (status_tx, status_rx) = std::sync::mpsc::channel::<bool>();
 
     tokio::spawn(async move {
         if let Err(err) = app::run(status_tx).await {
             app::show_error(&format!("服务启动失败: {err}"));
-            eprintln!("ws server error: {err}");
+            log::error(&format!("ws server error: {err}"));
         }
     });
 
@@ -28,5 +31,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 #[cfg(not(target_os = "windows"))]
 fn main() {
-    eprintln!("This application only supports Windows.");
+    println!("This application only supports Windows.");
 }
