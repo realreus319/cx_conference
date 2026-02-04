@@ -3,6 +3,9 @@ name = "cx_conference"
 version = "0.1.0"
 edition = "2021"
 
+[build-dependencies]
+winres = "0.1"
+
 [dependencies]
 tokio = { version = "*", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 tokio-tungstenite = "*"
