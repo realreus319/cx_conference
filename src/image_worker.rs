@@ -12,18 +12,20 @@ use fast_image_resize as fir;
 use fast_image_resize::images::Image;
 use jpeg_encoder::{ColorType, Encoder};
 use std::error::Error;
+use std::sync::Arc;
 use std::time::Instant;
 
+#[derive(Clone)]
 pub struct Frame {
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
     pub is_extended: bool,
 }
 
 pub struct ImageWorker {
-    frameQueue: Vec<Vec<u8>>,
-    prevSlide: Option<Vec<u8>>,
+    frameQueue: Vec<Arc<Vec<u8>>>,
+    prevSlide: Option<Arc<Vec<u8>>>,
     prevImage: bool,
     dynamicCount: i32,
     isTempImageSend: bool,
@@ -91,6 +93,7 @@ impl ImageWorker {
         if self.frameQueue.len() > MAX_QUEUE_SIZE {
             self.frameQueue.remove(0);
         }
+        log::debug(&format!("图来了 {:?}", startTime));
         // 如果是第一次添加图片，直接添加不去比较
         if !self.prevImage {
             self.prevImage = true;
@@ -113,7 +116,11 @@ impl ImageWorker {
             return Ok(None);
         }
         // 与队首第一张比较
-        let pixelScore = self.calculateSimilarity(&self.frameQueue[0], &scaled.pixels, THRESHOLD);
+        let pixelScore = self.calculateSimilarity(
+            self.frameQueue[0].as_slice(),
+            scaled.pixels.as_slice(),
+            THRESHOLD,
+        );
         let isPixelDiff = pixelScore <= THRESHOLD;
         // const textSore = calculateScreenTextSimilarity(frameQueue[2], pixels);
         // const isTextDiff = textSore <= 0.7;
@@ -123,7 +130,7 @@ impl ImageWorker {
 
         // 画面是不是还在动
         if isPixelDiff {
-            //console.log(`变化  ${isPixelDiff}`);
+            log::debug(&format!("变化  ${isPixelDiff}"));
             self.dynamicCount += 1;
             self.stableCount = 0; // ⭐ 一旦不稳定，稳定计数清零
             self.currentGrid = None;
@@ -153,9 +160,16 @@ impl ImageWorker {
             /* 对比上一张slide图像对比，这个判断条件是为了解决循环播放的动画重复录入的问题 */
             let prevSlidePixels = self.prevSlide.as_ref().unwrap();
             let isPrevSlidePixelDiff =
-                self.calculateSimilarity(prevSlidePixels, &scaled.pixels, SLIDE_THRESHOLD)
+                self.calculateSimilarity(
+                    prevSlidePixels.as_slice(),
+                    scaled.pixels.as_slice(),
+                    SLIDE_THRESHOLD,
+                )
                     <= SLIDE_THRESHOLD;
-            let textResult = self.calculateScreenTextSimilarity(prevSlidePixels, &scaled.pixels);
+            let textResult = self.calculateScreenTextSimilarity(
+                prevSlidePixels.as_slice(),
+                scaled.pixels.as_slice(),
+            );
             let isPrevSlideTextDiff = textResult.score < 0.7;
             // 检测到了文本变化，视为图片动了
             if isPrevSlideTextDiff {
@@ -164,8 +178,15 @@ impl ImageWorker {
                 self.currentGrid = Some(textResult.grid.clone()); // 缓存文字识别结果
             }
             let isPrevSlideDiff = isPrevSlidePixelDiff || isPrevSlideTextDiff;
-            // console.log(`没变化  像素${isPrevSlidePixelDiff} text${isPrevSlideDiff} 组合${isPrevSlideDiff} dynamicCount:${dynamicCount} stableCount:${stableCount}`);
-            // ⭐ 核心条件：稳定 3 次
+            log::debug(&format!(
+                "没变化  像素{} text{} 组合{} dynamicCount:{} stableCount:{}",
+                isPrevSlidePixelDiff,
+                isPrevSlideTextDiff,
+                isPrevSlideDiff,
+                self.dynamicCount,
+                self.stableCount
+            ));
+             // ⭐ 核心条件：稳定 3 次
             if self.dynamicCount > 0 && isPrevSlideDiff {
                 self.prevSlide = Some(scaled.pixels.clone());
                 self.dynamicCount = 0;
@@ -249,9 +270,14 @@ impl ImageWorker {
         self.cachedWidth = w;
         self.cachedHeight = h;
 
+        let rgba = frame.rgba;
         let (pixels, resize_ms) = if w != originalWidth || h != originalHeight {
+            let rgba = match Arc::try_unwrap(rgba) {
+                Ok(vec) => vec,
+                Err(shared) => shared.as_ref().clone(),
+            };
             let src =
-                Image::from_vec_u8(frame.width, frame.height, frame.rgba, fir::PixelType::U8x4)?;
+                Image::from_vec_u8(frame.width, frame.height, rgba, fir::PixelType::U8x4)?;
             let mut dst = Image::new(w as u32, h as u32, fir::PixelType::U8x4);
             let mut resizer = fir::Resizer::new();
             let options = fir::ResizeOptions::new()
@@ -259,16 +285,17 @@ impl ImageWorker {
             let t0 = Instant::now();
             resizer.resize(&src, &mut dst, Some(&options))?;
             let resize_ms = t0.elapsed().as_millis();
-            (dst.buffer().to_vec(), resize_ms)
+            (Arc::new(dst.buffer().to_vec()), resize_ms)
         } else {
-            (frame.rgba, 0)
+            (rgba, 0)
         };
 
         let mut rgb = Vec::with_capacity(w * h * 3);
-        for i in (0..pixels.len()).step_by(4) {
-            rgb.push(pixels[i]);
-            rgb.push(pixels[i + 1]);
-            rgb.push(pixels[i + 2]);
+        let pixels_slice = pixels.as_slice();
+        for i in (0..pixels_slice.len()).step_by(4) {
+            rgb.push(pixels_slice[i]);
+            rgb.push(pixels_slice[i + 1]);
+            rgb.push(pixels_slice[i + 2]);
         }
 
         Ok(ScaledFrame {
@@ -506,7 +533,7 @@ struct TextFeatureWithGrid {
 }
 
 struct ScaledFrame {
-    pixels: Vec<u8>,
+    pixels: Arc<Vec<u8>>,
     rgb: Vec<u8>,
     width: u32,
     height: u32,

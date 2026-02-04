@@ -40,6 +40,11 @@ struct WsRequest {
     data: serde_json::Value,
 }
 
+enum WorkerCmd {
+    Compare,
+    Clear,
+}
+
 pub async fn run(status_tx: Sender<bool>) -> Result<(), Box<dyn Error + Send + Sync>> {
     let addr = "0.0.0.0:17777";
     let listener = TcpListener::bind(addr).await?;
@@ -73,6 +78,7 @@ async fn handle_connection(stream: tokio::net::TcpStream) -> Result<(), Box<dyn 
 
     let (tx, mut rx) = tokio_mpsc::channel::<Message>(1);
     let (timer_tx, timer_rx) = watch::channel(tokio::time::Instant::now());
+    let (cmd_tx, mut cmd_rx) = tokio_mpsc::channel::<WorkerCmd>(1);
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -83,9 +89,58 @@ async fn handle_connection(stream: tokio::net::TcpStream) -> Result<(), Box<dyn 
     });
 
     let timer_handle = tokio::spawn(run_asr_timer(timer_rx, tx.clone()));
-
-    let mut worker = ImageWorker::new();
-    let processing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_handle = tokio::spawn(async move {
+        let mut worker = ImageWorker::new();
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                WorkerCmd::Compare => {
+                    let t0 = Instant::now();
+                    let result = match tokio::task::spawn_blocking(capture_frame).await {
+                        Ok(result) => result,
+                        Err(err) => {
+                            log::error(&format!("capture task failed: {err}"));
+                            continue;
+                        }
+                    };
+                    let result = match result {
+                        Ok(result) => result,
+                        Err(err) => {
+                            log::error(&format!("capture failed: {err}"));
+                            continue;
+                        }
+                    };
+                    let capture_ms = t0.elapsed().as_millis();
+                    let is_extended = result.is_extended;
+                    let t1 = Instant::now();
+                    match worker.compareImages(result, is_extended) {
+                        Ok(Some(output)) => {
+                            let compare_ms = t1.elapsed().as_millis();
+                            let total_ms = t0.elapsed().as_millis();
+                            let resize_ms = worker.last_resize_ms();
+                            let encode_ms = worker.last_encode_ms();
+                            let meta = to_image_added_payload(&output, is_extended);
+                            let payload = serde_json::json!({
+                                "type": "image-added",
+                                "data": meta
+                            });
+                            let _ = tx.try_send(Message::Text(payload.to_string().into()));
+                            log::info(&format!(
+                                "capture: {} ms, resize: {} ms, encode: {} ms, compare: {} ms, total: {} ms",
+                                capture_ms, resize_ms, encode_ms, compare_ms, total_ms
+                            ));
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            log::error(&format!("compare failed: {err}"));
+                        }
+                    }
+                }
+                WorkerCmd::Clear => {
+                    worker.clear();
+                }
+            }
+        }
+    });
 
     while let Some(msg) = read.next().await {
         let msg = msg?;
@@ -94,39 +149,15 @@ async fn handle_connection(stream: tokio::net::TcpStream) -> Result<(), Box<dyn 
             Ok(v) => v,
             Err(_) => continue,
         };
-
+        log::debug(&format!("ws事件 {:?} : {:?}", req.kind.as_str(), Instant::now()));
         match req.kind.as_str() {
             "compare" => {
-                let busy = processing.load(Ordering::Acquire);
-                if busy {
-                    continue;
+                if cmd_tx.try_send(WorkerCmd::Compare).is_err() {
+                    log::debug(&format!("compare队列满，跳过 {:?}", Instant::now()));
                 }
-                processing.store(true, Ordering::Release);
-                let t0 = Instant::now();
-                let result = tokio::task::spawn_blocking(capture_frame).await??;
-                let capture_ms = t0.elapsed().as_millis();
-                let is_extended = result.is_extended;
-                let t1 = Instant::now();
-                if let Some(output) = worker.compareImages(result, is_extended)? {
-                    let compare_ms = t1.elapsed().as_millis();
-                    let total_ms = t0.elapsed().as_millis();
-                    let resize_ms = worker.last_resize_ms();
-                    let encode_ms = worker.last_encode_ms();
-                    let meta = to_image_added_payload(&output, is_extended);
-                    let payload = serde_json::json!({
-                        "type": "image-added",
-                        "data": meta
-                    });
-                    let _ = tx.try_send(Message::Text(payload.to_string().into()));
-                    log::info(&format!(
-                        "capture: {} ms, resize: {} ms, encode: {} ms, compare: {} ms, total: {} ms",
-                        capture_ms, resize_ms, encode_ms, compare_ms, total_ms
-                    ));
-                }
-                processing.store(false, Ordering::Release);
             }
             "clear" => {
-                worker.clear();
+                let _ = cmd_tx.send(WorkerCmd::Clear).await;
             }
             "clearAsrTimer" => {
                 let _ = timer_tx.send(tokio::time::Instant::now());
@@ -136,6 +167,7 @@ async fn handle_connection(stream: tokio::net::TcpStream) -> Result<(), Box<dyn 
     }
 
     timer_handle.abort();
+    worker_handle.abort();
     writer.abort();
     Ok(())
 }

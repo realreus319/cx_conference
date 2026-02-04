@@ -2,8 +2,9 @@ use crate::image_worker::Frame;
 use crate::log;
 use scrap::{Capturer, Display};
 use screenshots::Screen;
-use std::error::Error;
 use std::cell::RefCell;
+use std::error::Error;
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ struct DxgiState {
     width: u32,
     height: u32,
     is_extended: bool,
+    last_frame: Option<Frame>,
 }
 
 thread_local! {
@@ -56,6 +58,7 @@ fn capture_dxgi_reuse() -> Result<Frame, Box<dyn Error + Send + Sync>> {
                 width,
                 height,
                 is_extended,
+                last_frame: None,
             });
         }
 
@@ -67,6 +70,9 @@ fn capture_dxgi_reuse() -> Result<Frame, Box<dyn Error + Send + Sync>> {
             match state.capturer.frame() {
                 Ok(frame) => break frame,
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if let Some(last) = state.last_frame.clone() {
+                        return Ok(last);
+                    }
                     sleep(Duration::from_millis(5));
                     continue;
                 }
@@ -100,12 +106,14 @@ fn capture_dxgi_reuse() -> Result<Frame, Box<dyn Error + Send + Sync>> {
             }
         }
 
-        Ok(Frame {
-            rgba,
+        let frame = Frame {
+            rgba: Arc::new(rgba),
             width,
             height,
             is_extended: state.is_extended,
-        })
+        };
+        state.last_frame = Some(frame.clone());
+        Ok(frame)
     })
 }
 
@@ -118,7 +126,7 @@ fn capture_gdi() -> Result<Frame, Box<dyn Error + Send + Sync>> {
     let image = target.capture()?;
     let width = image.width();
     let height = image.height();
-    let rgba = image.into_raw();
+    let rgba = Arc::new(image.into_raw());
 
     let is_extended = Screen::all().map(|v| v.len() > 1).unwrap_or(false);
     Ok(Frame {

@@ -43,6 +43,10 @@ pub fn info(message: &str) {
     append_log(format!("[INFO] {message}"));
 }
 
+pub fn debug(message: &str) {
+    append_log(format!("[debug] {message}"));
+}
+
 pub fn error(message: &str) {
     append_log(format!("[ERROR] {message}"));
 }
@@ -222,7 +226,7 @@ unsafe extern "system" fn log_wnd_proc(
 fn set_edit_text(edit_hwnd: HWND) {
     let text = {
         let state = log_state().lock().expect("log state lock");
-        state.lines.join("\r\n")
+        state.lines.iter().rev().cloned().collect::<Vec<_>>().join("\r\n")
     };
     let wide = to_wide(&text);
     unsafe {
