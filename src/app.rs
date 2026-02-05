@@ -287,7 +287,7 @@ impl ApplicationHandler for TrayApp {
         event_loop.set_control_flow(ControlFlow::Wait);
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         while let Ok(connected) = self.status_rx.try_recv() {
             self.set_connected(connected);
         }
@@ -296,7 +296,7 @@ impl ApplicationHandler for TrayApp {
             if menu_event.id == self.open_id {
                 log::open_window();
             } else if menu_event.id == self.exit_id {
-                event_loop.exit();
+                std::process::exit(0);
             }
         }
     }
