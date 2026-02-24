@@ -1,24 +1,24 @@
 [package]
 name = "cx_conference"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 
 [build-dependencies]
-winres = "0.1"
+winres = "0.1.12"
 
 [dependencies]
-tokio = { version = "*", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
-tokio-tungstenite = "*"
-futures-util = "*"
-serde = { version = "*", features = ["derive"] }
-serde_json = "*"
-screenshots = "*"
-tray-icon = "*"
-winit = "*"
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-tungstenite = "0.28.0"
+futures-util = "0.3.31"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+screenshots = "0.8.10"
+tray-icon = "0.21.3"
+winit = "0.30.12"
 crossbeam-channel = "*"
-windows = { version = "*", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
-scrap = "*"
-fast_image_resize = { version = "*", features = ["rayon"] }
-jpeg-encoder = "*"
-base64 = "*"
-image = "*"
+windows = { version = "0.52.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+scrap = "0.5.0"
+fast_image_resize = { version = "6.0.0", features = ["rayon"] }
+jpeg-encoder = "0.7.0"
+base64 = "0.22.1"
+image = "0.25.9"
