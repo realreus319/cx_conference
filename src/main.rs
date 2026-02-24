@@ -15,7 +15,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         None => return Ok(()),
     };
     app::hide_console();
-    app::show_info("已启动并置于托盘区，请返回网页继续下一步");
+    app::show_info(&format!(
+        "已启动并置于托盘区，请返回网页继续下一步\n当前版本: v{}",
+        app::APP_VERSION
+    ));
 
     let (status_tx, status_rx) = std::sync::mpsc::channel::<bool>();
 

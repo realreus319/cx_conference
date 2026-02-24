@@ -31,6 +31,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[derive(Deserialize)]
 struct WsRequest {
     #[serde(rename = "type")]
@@ -233,8 +235,10 @@ pub fn run_tray(status_rx: Receiver<bool>) -> Result<(), Box<dyn Error + Send + 
     let event_loop = EventLoop::builder().build()?;
 
     let menu = Menu::new();
+    let version_item = MenuItem::new(&format!("版本号: v{APP_VERSION}"), false, None);
     let open_item = MenuItem::new("调试信息", true, None);
     let exit_item = MenuItem::new("退出", true, None);
+    menu.append(&version_item)?;
     menu.append(&open_item)?;
     menu.append(&exit_item)?;
 
