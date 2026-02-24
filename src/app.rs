@@ -1,4 +1,4 @@
-﻿use crate::capture::capture_frame;
+use crate::capture::capture_frame;
 use crate::dto::ImageWorkerCompareOutput;
 use crate::image_worker::ImageWorker;
 use crate::log;
@@ -18,8 +18,8 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
     Icon, TrayIcon, TrayIconBuilder,
 };
-use windows::core::{w, Error as WinError, HSTRING, HRESULT};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, ERROR_ALREADY_EXISTS};
+use windows::core::{w, Error as WinError, HSTRING};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::System::Console::GetConsoleWindow;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -72,7 +72,9 @@ pub async fn run(status_tx: Sender<bool>) -> Result<(), Box<dyn Error + Send + S
     }
 }
 
-async fn handle_connection(stream: tokio::net::TcpStream) -> Result<(), Box<dyn Error + Send + Sync>> {
+async fn handle_connection(
+    stream: tokio::net::TcpStream,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let ws_stream = tokio_tungstenite::accept_async(stream).await?;
     let (mut write, mut read) = ws_stream.split();
 
@@ -144,12 +146,20 @@ async fn handle_connection(stream: tokio::net::TcpStream) -> Result<(), Box<dyn 
 
     while let Some(msg) = read.next().await {
         let msg = msg?;
-        let text = if msg.is_text() { msg.into_text()? } else { continue };
+        let text = if msg.is_text() {
+            msg.into_text()?
+        } else {
+            continue;
+        };
         let req: WsRequest = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(_) => continue,
         };
-        log::debug(&format!("ws事件 {:?} : {:?}", req.kind.as_str(), Instant::now()));
+        log::debug(&format!(
+            "ws事件 {:?} : {:?}",
+            req.kind.as_str(),
+            Instant::now()
+        ));
         match req.kind.as_str() {
             "compare" => {
                 if cmd_tx.try_send(WorkerCmd::Compare).is_err() {
@@ -172,7 +182,10 @@ async fn handle_connection(stream: tokio::net::TcpStream) -> Result<(), Box<dyn 
     Ok(())
 }
 
-async fn run_asr_timer(mut rx: watch::Receiver<tokio::time::Instant>, tx: tokio_mpsc::Sender<Message>) {
+async fn run_asr_timer(
+    mut rx: watch::Receiver<tokio::time::Instant>,
+    tx: tokio_mpsc::Sender<Message>,
+) {
     let delay = Duration::from_millis(5 * 60 * 1000);
     loop {
         let start = *rx.borrow();
@@ -201,7 +214,10 @@ async fn run_asr_timer(mut rx: watch::Receiver<tokio::time::Instant>, tx: tokio_
     }
 }
 
-fn to_image_added_payload(output: &ImageWorkerCompareOutput, is_extended: bool) -> serde_json::Value {
+fn to_image_added_payload(
+    output: &ImageWorkerCompareOutput,
+    is_extended: bool,
+) -> serde_json::Value {
     serde_json::json!({
         "score": output.score,
         "blob": format!("data:image/jpeg;base64,{}", BASE64.encode(&output.blob)),
@@ -288,29 +304,49 @@ impl ApplicationHandler for TrayApp {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        while let Ok(connected) = self.status_rx.try_recv() {
+        let mut latest_status = None;
+        for _ in 0..64 {
+            match self.status_rx.try_recv() {
+                Ok(connected) => latest_status = Some(connected),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        if let Some(connected) = latest_status {
             self.set_connected(connected);
         }
 
-        if let Ok(menu_event) = self.menu_rx.try_recv() {
-            if menu_event.id == self.open_id {
-                log::open_window();
-            } else if menu_event.id == self.exit_id {
-                std::process::exit(0);
+        for _ in 0..8 {
+            match self.menu_rx.try_recv() {
+                Ok(menu_event) => {
+                    if menu_event.id == self.open_id {
+                        log::open_window();
+                    } else if menu_event.id == self.exit_id {
+                        std::process::exit(0);
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => break,
             }
         }
     }
 
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
-    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _window_id: WindowId, _event: WindowEvent) {}
+    fn window_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        _event: WindowEvent,
+    ) {
+    }
 }
 
 pub fn ensure_single_instance() -> Result<Option<HANDLE>, Box<dyn Error + Send + Sync>> {
     unsafe {
         let handle = CreateMutexW(None, true, w!("cx_conference_single_instance"))?;
         let last = WinError::from_win32();
-        if last.code() == HRESULT::from_win32(ERROR_ALREADY_EXISTS.0) {
+        if last.code() == ERROR_ALREADY_EXISTS.to_hresult() {
             MessageBoxW(
                 None,
                 w!("程序已在运行"),
@@ -323,7 +359,6 @@ pub fn ensure_single_instance() -> Result<Option<HANDLE>, Box<dyn Error + Send +
         Ok(Some(handle))
     }
 }
-
 
 pub fn show_info(message: &str) {
     let msg = HSTRING::from(message);

@@ -12,9 +12,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
     SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
     BN_CLICKED, BS_AUTOCHECKBOX, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_READONLY, HMENU, MSG, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WM_SETFONT, WM_SIZE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_CLIENTEDGE,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL, SW_SHOW, WINDOW_STYLE,
+    ES_MULTILINE, ES_READONLY, HMENU, MSG, SW_SHOW, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CREATE, WM_DESTROY, WM_SETFONT, WM_SIZE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
+    WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 
 const MAX_LOG_LINES: usize = 2000;
@@ -74,8 +74,12 @@ pub fn error(message: &str) {
 }
 
 pub fn open_window() {
-    let mut state = log_state().lock().expect("log state lock");
-    if let Some(hwnd) = state.window_hwnd {
+    let existing_hwnd = {
+        let state = log_state().lock().expect("log state lock");
+        state.window_hwnd
+    };
+
+    if let Some(hwnd) = existing_hwnd {
         if unsafe { IsWindow(hwnd).as_bool() } {
             unsafe {
                 ShowWindow(hwnd, SW_SHOW);
@@ -83,18 +87,33 @@ pub fn open_window() {
             }
             return;
         }
-        state.window_hwnd = None;
-        state.edit_hwnd = None;
+
+        let mut state = log_state().lock().expect("log state lock");
+        if state.window_hwnd == Some(hwnd) {
+            state.window_hwnd = None;
+            state.edit_hwnd = None;
+            state.background_hwnd = None;
+            state.label_hwnd = None;
+            state.info_checkbox_hwnd = None;
+            state.error_checkbox_hwnd = None;
+            state.debug_checkbox_hwnd = None;
+        }
     }
 
-    if state.opening {
-        return;
+    let should_spawn = {
+        let mut state = log_state().lock().expect("log state lock");
+        if state.opening {
+            false
+        } else {
+            state.opening = true;
+            true
+        }
+    };
+    if should_spawn {
+        thread::spawn(|| {
+            run_log_window();
+        });
     }
-    state.opening = true;
-
-    thread::spawn(|| {
-        run_log_window();
-    });
 }
 
 fn append_log(line: String) {
@@ -270,15 +289,30 @@ unsafe extern "system" fn log_wnd_proc(
                 let _ = SendMessageW(label_hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
             }
             if info_checkbox_hwnd.0 != 0 {
-                let _ = SendMessageW(info_checkbox_hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+                let _ = SendMessageW(
+                    info_checkbox_hwnd,
+                    WM_SETFONT,
+                    WPARAM(font.0 as usize),
+                    LPARAM(1),
+                );
                 let _ = SendMessageW(info_checkbox_hwnd, BM_SETCHECK, WPARAM(1), LPARAM(0));
             }
             if error_checkbox_hwnd.0 != 0 {
-                let _ = SendMessageW(error_checkbox_hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+                let _ = SendMessageW(
+                    error_checkbox_hwnd,
+                    WM_SETFONT,
+                    WPARAM(font.0 as usize),
+                    LPARAM(1),
+                );
                 let _ = SendMessageW(error_checkbox_hwnd, BM_SETCHECK, WPARAM(1), LPARAM(0));
             }
             if debug_checkbox_hwnd.0 != 0 {
-                let _ = SendMessageW(debug_checkbox_hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+                let _ = SendMessageW(
+                    debug_checkbox_hwnd,
+                    WM_SETFONT,
+                    WPARAM(font.0 as usize),
+                    LPARAM(1),
+                );
                 let _ = SendMessageW(debug_checkbox_hwnd, BM_SETCHECK, WPARAM(0), LPARAM(0));
             }
 
@@ -313,17 +347,26 @@ unsafe extern "system" fn log_wnd_proc(
                 let edit_hwnd = {
                     let mut state = log_state().lock().expect("log state lock");
                     let show_info = if let Some(info_checkbox_hwnd) = state.info_checkbox_hwnd {
-                        unsafe { SendMessageW(info_checkbox_hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)) }.0 != 0
+                        unsafe {
+                            SendMessageW(info_checkbox_hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0))
+                        }
+                        .0 != 0
                     } else {
                         false
                     };
                     let show_error = if let Some(error_checkbox_hwnd) = state.error_checkbox_hwnd {
-                        unsafe { SendMessageW(error_checkbox_hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)) }.0 != 0
+                        unsafe {
+                            SendMessageW(error_checkbox_hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0))
+                        }
+                        .0 != 0
                     } else {
                         false
                     };
                     let show_debug = if let Some(debug_checkbox_hwnd) = state.debug_checkbox_hwnd {
-                        unsafe { SendMessageW(debug_checkbox_hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)) }.0 != 0
+                        unsafe {
+                            SendMessageW(debug_checkbox_hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0))
+                        }
+                        .0 != 0
                     } else {
                         false
                     };
@@ -403,7 +446,14 @@ fn set_edit_text(edit_hwnd: HWND) {
 }
 
 fn layout_log_controls(hwnd: HWND) {
-    let (edit_hwnd, background_hwnd, label_hwnd, info_checkbox_hwnd, error_checkbox_hwnd, debug_checkbox_hwnd) = {
+    let (
+        edit_hwnd,
+        background_hwnd,
+        label_hwnd,
+        info_checkbox_hwnd,
+        error_checkbox_hwnd,
+        debug_checkbox_hwnd,
+    ) = {
         let state = log_state().lock().expect("log state lock");
         (
             state.edit_hwnd,
@@ -430,25 +480,23 @@ fn layout_log_controls(hwnd: HWND) {
                     let _ = MoveWindow(info_checkbox_hwnd, 60, 4, 70, FILTER_ROW_HEIGHT - 6, true);
                 }
                 if let Some(error_checkbox_hwnd) = error_checkbox_hwnd {
-                    let _ = MoveWindow(error_checkbox_hwnd, 140, 4, 80, FILTER_ROW_HEIGHT - 6, true);
+                    let _ =
+                        MoveWindow(error_checkbox_hwnd, 140, 4, 80, FILTER_ROW_HEIGHT - 6, true);
                 }
                 if let Some(debug_checkbox_hwnd) = debug_checkbox_hwnd {
-                    let _ = MoveWindow(debug_checkbox_hwnd, 230, 4, 90, FILTER_ROW_HEIGHT - 6, true);
+                    let _ =
+                        MoveWindow(debug_checkbox_hwnd, 230, 4, 90, FILTER_ROW_HEIGHT - 6, true);
                 }
                 let edit_height = (height - FILTER_ROW_HEIGHT).max(0);
-                let _ = MoveWindow(
-                    edit_hwnd,
-                    0,
-                    FILTER_ROW_HEIGHT,
-                    width,
-                    edit_height,
-                    true,
-                );
+                let _ = MoveWindow(edit_hwnd, 0, FILTER_ROW_HEIGHT, width, edit_height, true);
             }
         }
     }
 }
 
 fn to_wide(value: &str) -> Vec<u16> {
-    OsStr::new(value).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(value)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
