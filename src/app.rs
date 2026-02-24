@@ -268,6 +268,7 @@ pub fn run_tray(status_rx: Receiver<bool>) -> Result<(), Box<dyn Error + Send + 
 
 const CONNECTED_PNG: &[u8] = include_bytes!("../assets/icons/connected.png");
 const DISCONNECTED_PNG: &[u8] = include_bytes!("../assets/icons/disconnected.png");
+const TRAY_TICK_INTERVAL: Duration = Duration::from_millis(100);
 
 fn load_icon(bytes: &[u8]) -> Result<Icon, Box<dyn Error + Send + Sync>> {
     let img = image::load_from_memory(bytes)?.into_rgba8();
@@ -304,7 +305,9 @@ impl TrayApp {
 
 impl ApplicationHandler for TrayApp {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _: StartCause) {
-        event_loop.set_control_flow(ControlFlow::Wait);
+        // Keep a lightweight heartbeat so cross-thread menu/status channels
+        // are handled even when the app is idle in tray for a long time.
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + TRAY_TICK_INTERVAL));
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
