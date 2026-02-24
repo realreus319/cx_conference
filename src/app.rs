@@ -47,6 +47,10 @@ enum WorkerCmd {
     Clear,
 }
 
+enum TrayEvent {
+    Menu(MenuEvent),
+}
+
 pub async fn run(status_tx: Sender<bool>) -> Result<(), Box<dyn Error + Send + Sync>> {
     let addr = "0.0.0.0:17777";
     let listener = TcpListener::bind(addr).await?;
@@ -232,15 +236,22 @@ fn to_image_added_payload(
 }
 
 pub fn run_tray(status_rx: Receiver<bool>) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let event_loop = EventLoop::builder().build()?;
+    let event_loop = EventLoop::<TrayEvent>::with_user_event().build()?;
 
     let menu = Menu::new();
     let version_item = MenuItem::new(&format!("版本号: v{APP_VERSION}"), false, None);
     let open_item = MenuItem::new("调试信息", true, None);
     let exit_item = MenuItem::new("退出", true, None);
+    let open_id = open_item.id().clone();
+    let exit_id = exit_item.id().clone();
     menu.append(&version_item)?;
     menu.append(&open_item)?;
     menu.append(&exit_item)?;
+
+    let proxy = event_loop.create_proxy();
+    MenuEvent::set_event_handler(Some(move |event| {
+        let _ = proxy.send_event(TrayEvent::Menu(event));
+    }));
 
     let connected_icon = load_icon(CONNECTED_PNG)?;
     let disconnected_icon = load_icon(DISCONNECTED_PNG)?;
@@ -252,10 +263,9 @@ pub fn run_tray(status_rx: Receiver<bool>) -> Result<(), Box<dyn Error + Send + 
         .build()?;
 
     let mut app = TrayApp {
-        menu_rx: MenuEvent::receiver().clone(),
         status_rx,
-        open_id: open_item.id().clone(),
-        exit_id: exit_item.id().clone(),
+        open_id,
+        exit_id,
         tray,
         connected_icon,
         disconnected_icon,
@@ -278,7 +288,6 @@ fn load_icon(bytes: &[u8]) -> Result<Icon, Box<dyn Error + Send + Sync>> {
 }
 
 struct TrayApp {
-    menu_rx: crossbeam_channel::Receiver<MenuEvent>,
     status_rx: Receiver<bool>,
     open_id: tray_icon::menu::MenuId,
     exit_id: tray_icon::menu::MenuId,
@@ -303,7 +312,7 @@ impl TrayApp {
     }
 }
 
-impl ApplicationHandler for TrayApp {
+impl ApplicationHandler<TrayEvent> for TrayApp {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _: StartCause) {
         // Keep a lightweight heartbeat so cross-thread menu/status channels
         // are handled even when the app is idle in tray for a long time.
@@ -322,18 +331,16 @@ impl ApplicationHandler for TrayApp {
         if let Some(connected) = latest_status {
             self.set_connected(connected);
         }
+    }
 
-        for _ in 0..8 {
-            match self.menu_rx.try_recv() {
-                Ok(menu_event) => {
-                    if menu_event.id == self.open_id {
-                        log::open_window();
-                    } else if menu_event.id == self.exit_id {
-                        std::process::exit(0);
-                    }
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: TrayEvent) {
+        match event {
+            TrayEvent::Menu(menu_event) => {
+                if menu_event.id == self.open_id {
+                    log::open_window();
+                } else if menu_event.id == self.exit_id {
+                    std::process::exit(0);
                 }
-                Err(crossbeam_channel::TryRecvError::Empty) => break,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => break,
             }
         }
     }

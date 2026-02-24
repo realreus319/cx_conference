@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const MAX_LOG_LINES: usize = 2000;
 const WM_APP_UPDATE_LOG: u32 = WM_APP + 1;
+const WM_APP_SHOW_WINDOW: u32 = WM_APP + 2;
 const SS_GRAYRECT: u32 = 0x00000005;
 const ID_INFO_CHECKBOX: isize = 1001;
 const ID_ERROR_CHECKBOX: isize = 1002;
@@ -82,8 +83,7 @@ pub fn open_window() {
     if let Some(hwnd) = existing_hwnd {
         if unsafe { IsWindow(hwnd).as_bool() } {
             unsafe {
-                ShowWindow(hwnd, SW_SHOW);
-                SetForegroundWindow(hwnd);
+                let _ = PostMessageW(hwnd, WM_APP_SHOW_WINDOW, WPARAM(0), LPARAM(0));
             }
             return;
         }
@@ -389,6 +389,11 @@ unsafe extern "system" fn log_wnd_proc(
             if let Some(edit_hwnd) = edit_hwnd {
                 set_edit_text(edit_hwnd);
             }
+            LRESULT(0)
+        }
+        WM_APP_SHOW_WINDOW => {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
             LRESULT(0)
         }
         WM_CLOSE => {
